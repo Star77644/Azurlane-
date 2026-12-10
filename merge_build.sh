@@ -92,12 +92,11 @@ DOWNLOAD_APKTOOL() {
     local FILENAME="apktool.jar"
 
     echo "正在下载Apktool..."
-    # 新增判断：修复TW在新版Apktool反编译 Androidmanifest.xml 时报错
-    if [ "${GAME_SERVER}" == "TW" ]; then
+    # 钉死 v2.12.1：apktool 3.x 改用 com.android.tools.smali 后，重组超大方法
+    # (La/a$a;-><init> 约 66K code units) 时会写越 16 位偏移上限，报
+    # "Unsigned short value out of range"，导致打包失败。
+    # TW 早先也因新版 apktool 反编译 AndroidManifest.xml 报错而钉在此版本，故统一。
     API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/v2.12.1"
-    else
-    API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/latest"
-    fi
     
     local API_RESPONSE=$(curl -s "${API_URL}")
     local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r '.assets[] | select(.name | endswith(".jar")) | .browser_download_url' | head -n 1)
