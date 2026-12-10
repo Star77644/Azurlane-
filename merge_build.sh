@@ -224,6 +224,67 @@ VERIFY_APK() {
     echo "APK验证通过"
 }
 
+# ---------------------------------------------------------------------------
+# classes4.dex 保留逻辑
+# 官方 APK 的 classes4.dex 里有一个超大方法 (La/a$a;-><init> 约 66K code units)，
+# apktool 的 smali 汇编器无法重组它，报 "Unsigned short value out of range: 66352"。
+# 补丁并不修改这个 dex（MOD smali 进 smali_classes5，Provider 进 smali_classes2，
+# UnityPlayerActivity 在 smali_classes3），因此直接复用官方字节，跳过 smali 往返。
+#
+# 注意：只能在打包前删除 smali_classes4。若在解包阶段就删，PATCH_APK 计算
+# "最大编号+1" 时会得到 4，MOD 补丁就会落进 smali_classes4 并被回填覆盖。
+# ---------------------------------------------------------------------------
+STASH_DEX4=""
+
+PRESERVE_DEX4() {
+    local APK="$1"
+    local OUT_DIR="${DOWNLOAD_DIR}/orig_dex"
+    STASH_DEX4=""
+
+    if [ ! -d "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4" ]; then
+        echo "提示: 没有 smali_classes4 目录，跳过 dex4 保留逻辑"
+        return 0
+    fi
+    if ! unzip -l "${APK}" | grep -qE '[[:space:]]classes4\.dex$'; then
+        echo "提示: 原始 APK 中没有 classes4.dex，跳过 dex4 保留逻辑"
+        return 0
+    fi
+
+    rm -rf "${OUT_DIR}"
+    mkdir -p "${OUT_DIR}"
+    if unzip -o -j "${APK}" classes4.dex -d "${OUT_DIR}" >/dev/null; then
+        STASH_DEX4="${OUT_DIR}/classes4.dex"
+        echo "已保留原始 classes4.dex ($(stat -c%s "${STASH_DEX4}") bytes)"
+    else
+        echo "警告: 提取原始 classes4.dex 失败，将按原流程继续"
+        STASH_DEX4=""
+    fi
+}
+
+DROP_SMALI4() {
+    if [ -z "${STASH_DEX4}" ]; then
+        return 0
+    fi
+    if [ -d "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4" ]; then
+        rm -rf "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4"
+        echo "已移除 smali_classes4，避免 smali 重组时的 16 位偏移溢出"
+    fi
+}
+
+RESTORE_DEX4() {
+    local APK="$1"
+    if [ -z "${STASH_DEX4}" ] || [ ! -f "${STASH_DEX4}" ]; then
+        return 0
+    fi
+    ( cd "${DOWNLOAD_DIR}/orig_dex" && zip -q -d "${APK}" classes4.dex >/dev/null 2>&1 || true )
+    if ( cd "${DOWNLOAD_DIR}/orig_dex" && zip -q -j "${APK}" classes4.dex ); then
+        echo "已将原始 classes4.dex 放回 APK"
+    else
+        echo "错误: 回填 classes4.dex 失败！"
+        exit 1
+    fi
+}
+
 # APK 解包
 DECODE_APK() {
     local APK_TO_DECODE
@@ -240,6 +301,8 @@ DECODE_APK() {
         exit 1
     fi
     echo "反编译完成。"
+
+    PRESERVE_DEX4 "${APK_TO_DECODE}"
 }
 
 # 删除源APK
@@ -390,12 +453,16 @@ BUILD_APK() {
         OUTPUT_APK="${DOWNLOAD_DIR}/${GAME_SERVER}.apk"
     fi
     
+    DROP_SMALI4
+
     echo "正在重新构建已打补丁的 APK 文件: ${OUTPUT_APK}"
     java -jar "${DOWNLOAD_DIR}/apktool.jar" b -f "${DOWNLOAD_DIR}/DECODE_Output" -o "${OUTPUT_APK}"
     if [ $? -ne 0 ]; then
         echo "错误: APK 构建失败！"
         exit 1
     fi
+    RESTORE_DEX4 "${OUTPUT_APK}"
+
     echo "APK 构建成功"
 }
 
