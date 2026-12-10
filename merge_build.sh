@@ -92,11 +92,12 @@ DOWNLOAD_APKTOOL() {
     local FILENAME="apktool.jar"
 
     echo "正在下载Apktool..."
-    # 钉死 v2.12.1：apktool 3.x 改用 com.android.tools.smali 后，重组超大方法
-    # (La/a$a;-><init> 约 66K code units) 时会写越 16 位偏移上限，报
-    # "Unsigned short value out of range"，导致打包失败。
-    # TW 早先也因新版 apktool 反编译 AndroidManifest.xml 报错而钉在此版本，故统一。
+    # 新增判断：修复TW在新版Apktool反编译 Androidmanifest.xml 时报错
+    if [ "${GAME_SERVER}" == "TW" ]; then
     API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/v2.12.1"
+    else
+    API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/latest"
+    fi
     
     local API_RESPONSE=$(curl -s "${API_URL}")
     local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r '.assets[] | select(.name | endswith(".jar")) | .browser_download_url' | head -n 1)
@@ -127,6 +128,7 @@ DOWNLOAD_MOD_MENU() {
     fi
 
     echo "找到 MOD APK: ${MOD_APK}"
+    MOD_APK_PATH="${MOD_APK}"
 
     # 从文件名提取版本号（如 AL_Mod_Maker_3.2.1.apk → 3.2.1）
     local MOD_FILENAME=$(basename "${MOD_APK}")
@@ -224,67 +226,6 @@ VERIFY_APK() {
     echo "APK验证通过"
 }
 
-# ---------------------------------------------------------------------------
-# classes4.dex 保留逻辑
-# 官方 APK 的 classes4.dex 里有一个超大方法 (La/a$a;-><init> 约 66K code units)，
-# apktool 的 smali 汇编器无法重组它，报 "Unsigned short value out of range: 66352"。
-# 补丁并不修改这个 dex（MOD smali 进 smali_classes5，Provider 进 smali_classes2，
-# UnityPlayerActivity 在 smali_classes3），因此直接复用官方字节，跳过 smali 往返。
-#
-# 注意：只能在打包前删除 smali_classes4。若在解包阶段就删，PATCH_APK 计算
-# "最大编号+1" 时会得到 4，MOD 补丁就会落进 smali_classes4 并被回填覆盖。
-# ---------------------------------------------------------------------------
-STASH_DEX4=""
-
-PRESERVE_DEX4() {
-    local APK="$1"
-    local OUT_DIR="${DOWNLOAD_DIR}/orig_dex"
-    STASH_DEX4=""
-
-    if [ ! -d "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4" ]; then
-        echo "提示: 没有 smali_classes4 目录，跳过 dex4 保留逻辑"
-        return 0
-    fi
-    if ! unzip -l "${APK}" | grep -qE '[[:space:]]classes4\.dex$'; then
-        echo "提示: 原始 APK 中没有 classes4.dex，跳过 dex4 保留逻辑"
-        return 0
-    fi
-
-    rm -rf "${OUT_DIR}"
-    mkdir -p "${OUT_DIR}"
-    if unzip -o -j "${APK}" classes4.dex -d "${OUT_DIR}" >/dev/null; then
-        STASH_DEX4="${OUT_DIR}/classes4.dex"
-        echo "已保留原始 classes4.dex ($(stat -c%s "${STASH_DEX4}") bytes)"
-    else
-        echo "警告: 提取原始 classes4.dex 失败，将按原流程继续"
-        STASH_DEX4=""
-    fi
-}
-
-DROP_SMALI4() {
-    if [ -z "${STASH_DEX4}" ]; then
-        return 0
-    fi
-    if [ -d "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4" ]; then
-        rm -rf "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4"
-        echo "已移除 smali_classes4，避免 smali 重组时的 16 位偏移溢出"
-    fi
-}
-
-RESTORE_DEX4() {
-    local APK="$1"
-    if [ -z "${STASH_DEX4}" ] || [ ! -f "${STASH_DEX4}" ]; then
-        return 0
-    fi
-    ( cd "${DOWNLOAD_DIR}/orig_dex" && zip -q -d "${APK}" classes4.dex >/dev/null 2>&1 || true )
-    if ( cd "${DOWNLOAD_DIR}/orig_dex" && zip -q -j "${APK}" classes4.dex ); then
-        echo "已将原始 classes4.dex 放回 APK"
-    else
-        echo "错误: 回填 classes4.dex 失败！"
-        exit 1
-    fi
-}
-
 # APK 解包
 DECODE_APK() {
     local APK_TO_DECODE
@@ -301,8 +242,6 @@ DECODE_APK() {
         exit 1
     fi
     echo "反编译完成。"
-
-    PRESERVE_DEX4 "${APK_TO_DECODE}"
 }
 
 # 删除源APK
@@ -345,11 +284,7 @@ PATCH_APK() {
     fi
     
     echo "找到MOD补丁目录: ${SRC_DIR}"
-    cp -r "${SRC_DIR}" "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" || {
-        echo "错误: 复制 smali 文件失败！"
-        exit 1
-    }
-    echo "smali文件复制完成"
+    echo "跳过 MOD smali 合并：MOD 代码将以原始 dex 形式注入（规避 smali 重组溢出）"
 
     local SMALI_FILE=$(find "${DOWNLOAD_DIR}/DECODE_Output" -type f -name "UnityPlayerActivity.smali")
     if [ -z "${SMALI_FILE}" ]; then
@@ -444,6 +379,50 @@ INJECT_MT_PROVIDER() {
     fi
 }
 
+# ---------------------------------------------------------------------------
+# MOD 代码直接以 dex 形式注入
+# MOD APK (AL_Mod_Maker) 里有一个超大方法 (La/a$a;-><init> 约 66K code units)，
+# 经 baksmali→smali 往返后无法重新汇编，报 "Unsigned short value out of range: 66352"。
+# 该代码本来就不需要改动，因此跳过 smali 合并，直接把 MOD APK 的 classes*.dex
+# 接到游戏 dex 之后（游戏 3 个 dex → MOD 从 classes4.dex 起）。
+# ---------------------------------------------------------------------------
+MOD_APK_PATH=""
+
+INJECT_MOD_DEX() {
+    local APK="$1"
+    local TMP="${DOWNLOAD_DIR}/mod_dex"
+    local N=4
+
+    if [ -z "${MOD_APK_PATH}" ] || [ ! -f "${MOD_APK_PATH}" ]; then
+        echo "警告: 找不到 MOD APK，跳过原始 dex 注入"
+        return 0
+    fi
+
+    rm -rf "${TMP}"
+    mkdir -p "${TMP}"
+    unzip -o -j "${MOD_APK_PATH}" 'classes*.dex' -d "${TMP}" >/dev/null 2>&1 || true
+
+    if [ ! -f "${TMP}/classes.dex" ]; then
+        echo "警告: 未能从 MOD APK 提取 dex，跳过注入"
+        return 0
+    fi
+
+    for f in "${TMP}/classes.dex" "${TMP}"/classes[0-9]*.dex; do
+        [ -f "$f" ] || continue
+        local dest="classes${N}.dex"
+        cp "$f" "${TMP}/${dest}"
+        if ( cd "${TMP}" && zip -q -j "${APK}" "${dest}" ); then
+            echo "已注入 MOD ${dest}"
+        else
+            echo "错误: 注入 ${dest} 失败！"
+            exit 1
+        fi
+        N=$((N + 1))
+    done
+
+    echo "MOD dex 注入完成"
+}
+
 # 打包APK
 BUILD_APK() {
     local OUTPUT_APK
@@ -453,15 +432,13 @@ BUILD_APK() {
         OUTPUT_APK="${DOWNLOAD_DIR}/${GAME_SERVER}.apk"
     fi
     
-    DROP_SMALI4
-
     echo "正在重新构建已打补丁的 APK 文件: ${OUTPUT_APK}"
     java -jar "${DOWNLOAD_DIR}/apktool.jar" b -f "${DOWNLOAD_DIR}/DECODE_Output" -o "${OUTPUT_APK}"
     if [ $? -ne 0 ]; then
         echo "错误: APK 构建失败！"
         exit 1
     fi
-    RESTORE_DEX4 "${OUTPUT_APK}"
+    INJECT_MOD_DEX "${OUTPUT_APK}"
 
     echo "APK 构建成功"
 }
