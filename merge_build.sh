@@ -92,18 +92,13 @@ DOWNLOAD_APKTOOL() {
     local FILENAME="apktool.jar"
 
     echo "正在下载Apktool..."
-    # 新增判断：修复TW在新版Apktool反编译 Androidmanifest.xml 时报错
+    # 直接用 Release 资产直链，不走 api.github.com：未认证请求会因限流返回 null，
+    # 导致 jq 报 "Cannot iterate over null" 并让构建在一开始就中断。
+    # TW 仍钉 2.12.1（新版 apktool 反编译该渠道的 AndroidManifest.xml 会报错）。
     if [ "${GAME_SERVER}" == "TW" ]; then
-    API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/v2.12.1"
+        DOWNLOAD_LINK="https://github.com/${OWNER}/${REPO}/releases/download/v2.12.1/apktool_2.12.1.jar"
     else
-    API_URL="https://api.github.com/repos/${OWNER}/${REPO}/releases/latest"
-    fi
-    
-    local API_RESPONSE=$(curl -s "${API_URL}")
-    local DOWNLOAD_LINK=$(echo "${API_RESPONSE}" | jq -r '.assets[] | select(.name | endswith(".jar")) | .browser_download_url' | head -n 1)
-    if [ -z "${DOWNLOAD_LINK}" ] || [ "${DOWNLOAD_LINK}" == "null" ]; then
-        echo "无法找到Apktool下载链接"
-        exit 1
+        DOWNLOAD_LINK="https://github.com/${OWNER}/${REPO}/releases/download/v3.0.3/apktool_3.0.3.jar"
     fi
 
     curl -L -o "${DOWNLOAD_DIR}/${FILENAME}" "${DOWNLOAD_LINK}"
