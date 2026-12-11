@@ -392,6 +392,16 @@ INJECT_MOD_DEX() {
         return 0
     fi
 
+    # DOWNLOAD_DIR 可能是 "."，APK 就是相对路径（./Bilibili.apk）。
+    # 后面要在子 shell 里 cd 到临时目录执行 zip，相对路径会被解析到临时目录，
+    # 结果是往一个新建的空包里写，真实 APK 完全没被改动。必须先转成绝对路径。
+    local APK_ABS
+    APK_ABS="$(cd "$(dirname "${APK}")" && pwd)/$(basename "${APK}")"
+    if [ ! -f "${APK_ABS}" ]; then
+        echo "错误: 找不到待注入的 APK: ${APK_ABS}"
+        exit 1
+    fi
+
     rm -rf "${TMP}"
     mkdir -p "${TMP}"
 
@@ -411,21 +421,28 @@ INJECT_MOD_DEX() {
         return 0
     fi
 
-    local COUNT=$(unzip -l "${APK}" | grep -cE '[[:space:]]classes[0-9]*\.dex$' || true)
+    local COUNT=$(unzip -l "${APK_ABS}" | grep -cE '[[:space:]]classes[0-9]*\.dex$' || true)
     local N=$((COUNT + 1))
     local DEST="classes${N}.dex"
     if [ "${N}" -eq 1 ]; then DEST="classes.dex"; fi
 
     cp "${TMP}/dex" "${TMP}/${DEST}"
-    if ( cd "${TMP}" && zip -q -j "${APK}" "${DEST}" ); then
+    if ( cd "${TMP}" && zip -q -j "${APK_ABS}" "${DEST}" ); then
         echo "已注入菜单 dex: ${DEST}（原 APK 有 ${COUNT} 个 dex）"
     else
         echo "错误: 注入菜单 dex 失败！"
         exit 1
     fi
 
-    if unzip -p "${APK}" "${DEST}" | grep -qa 'com/android/support/Main'; then
-        echo "自检通过: ${DEST} 含 com/android/support/Main"
+    if unzip -l "${APK_ABS}" | grep -qE "[[:space:]]${DEST}$"; then
+        echo "自检通过: ${APK_ABS} 中存在 ${DEST}"
+    else
+        echo "错误: ${APK_ABS} 中找不到 ${DEST}！"
+        exit 1
+    fi
+
+    if unzip -p "${APK_ABS}" "${DEST}" | grep -qa 'com/android/support/Main'; then
+        echo "自检通过: ${DEST} 含 com.android.support.Main"
     else
         echo "错误: ${DEST} 中未找到菜单类！"
         exit 1
