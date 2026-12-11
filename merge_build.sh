@@ -391,36 +391,50 @@ MOD_APK_PATH=""
 INJECT_MOD_DEX() {
     local APK="$1"
     local TMP="${DOWNLOAD_DIR}/mod_dex"
-    local N=4
 
     if [ -z "${MOD_APK_PATH}" ] || [ ! -f "${MOD_APK_PATH}" ]; then
-        echo "警告: 找不到 MOD APK，跳过原始 dex 注入"
+        echo "警告: 找不到 MOD APK，跳过菜单 dex 注入"
         return 0
     fi
 
     rm -rf "${TMP}"
     mkdir -p "${TMP}"
-    unzip -o -j "${MOD_APK_PATH}" 'classes*.dex' -d "${TMP}" >/dev/null 2>&1 || true
 
-    if [ ! -f "${TMP}/classes.dex" ]; then
-        echo "警告: 未能从 MOD APK 提取 dex，跳过注入"
+    # 菜单运行时是 AL_Mod_Maker 里的资产 dex(assets/dex)，不是它的 classes*.dex。
+    # 这个 dex 定义了 com.android.support.Main / Menu / Launcher 等类，
+    # 只依赖 android.* 框架类(androidx/kotlin 依赖为 0)，必须作为独立 dex 打进 APK，
+    # 否则 UnityPlayerActivity 里注入的 Lcom/android/support/Main;->Start()V 会
+    # 抛 ClassNotFoundException 导致启动即闪退。
+    unzip -o -j "${MOD_APK_PATH}" 'assets/dex' -d "${TMP}" >/dev/null 2>&1 || true
+
+    if [ ! -f "${TMP}/dex" ]; then
+        echo "警告: MOD APK 中没有 assets/dex，跳过菜单注入"
+        return 0
+    fi
+    if [ "$(head -c 3 "${TMP}/dex")" != "dex" ]; then
+        echo "警告: assets/dex 不是有效 dex，跳过菜单注入"
         return 0
     fi
 
-    for f in "${TMP}/classes.dex" "${TMP}"/classes[0-9]*.dex; do
-        [ -f "$f" ] || continue
-        local dest="classes${N}.dex"
-        cp "$f" "${TMP}/${dest}"
-        if ( cd "${TMP}" && zip -q -j "${APK}" "${dest}" ); then
-            echo "已注入 MOD ${dest}"
-        else
-            echo "错误: 注入 ${dest} 失败！"
-            exit 1
-        fi
-        N=$((N + 1))
-    done
+    local COUNT=$(unzip -l "${APK}" | grep -cE '[[:space:]]classes[0-9]*\.dex$' || true)
+    local N=$((COUNT + 1))
+    local DEST="classes${N}.dex"
+    if [ "${N}" -eq 1 ]; then DEST="classes.dex"; fi
 
-    echo "MOD dex 注入完成"
+    cp "${TMP}/dex" "${TMP}/${DEST}"
+    if ( cd "${TMP}" && zip -q -j "${APK}" "${DEST}" ); then
+        echo "已注入菜单 dex: ${DEST}（原 APK 有 ${COUNT} 个 dex）"
+    else
+        echo "错误: 注入菜单 dex 失败！"
+        exit 1
+    fi
+
+    if unzip -p "${APK}" "${DEST}" | grep -qa 'com/android/support/Main'; then
+        echo "自检通过: ${DEST} 含 com/android/support/Main"
+    else
+        echo "错误: ${DEST} 中未找到菜单类！"
+        exit 1
+    fi
 }
 
 # 打包APK
